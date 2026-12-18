@@ -1,18 +1,21 @@
-"""Core AI and design generation services for the AI Agent backend."""
+"""Core AI, real-time web grounding, and design generation services."""
 
 import asyncio
 from collections import OrderedDict
+from datetime import datetime, timezone
 import hashlib
 import html
 import logging
 import os
 import re
 import threading
-from typing import Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
+import xml.etree.ElementTree as ET
 
 from dotenv import load_dotenv
 from google import genai
+import httpx
 
 load_dotenv()
 
@@ -24,22 +27,48 @@ MAX_CACHED_ITEMS = 500
 PLACEHOLDER_KEYS = {"your_gemini_api_key_here", "your_api_key_here", ""}
 CLIENT_HTTP_OPTIONS = {"retry_options": {"attempts": 2}, "timeout": 12000}
 
-SYSTEM_INSTRUCTION = (
-    "You are the AI Agent, a helpful, friendly, and concise assistant. "
-    "Your primary goal is to help users with design, creative, and productivity tasks. "
-    "Keep responses clear and actionable."
-)
-
 _DESIGN_TOPIC_PATTERN = re.compile(
-    r"\b(?:design|create|make|generate)\s+(?:(?:an|a|the)\s+)?(.+)",
+    r"\b(?:design|create|make|generate|draw|sketch|mockup)\s+(?:me\s+)?(?:(?:an|a|the|some)\s+)?(.+)",
     re.IGNORECASE,
 )
+
+_LIVE_QUERY_PATTERN = re.compile(
+    r"\b("
+    r"today|tomorrow|yesterday|now|currently|current|latest|recent|recently|newest|new|"
+    r"news|headline|headlines|update|updates|price|prices|cost|stock|crypto|bitcoin|weather|"
+    r"forecast|score|scores|match|winner|won|election|president|ceo|version|release|released|"
+    r"2025|2026|2027|who is|what is|when is|when did|where is|how much|how many"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_SMALLTALK_PATTERN = re.compile(
+    r"^\s*(hi|hello|hey|thanks|thank you|ok|okay|bye|good morning|good evening|good night)[!.\s]*$",
+    re.IGNORECASE,
+)
+
+_HTML_TAG_PATTERN = re.compile(r"<[^>]+>")
 
 _lock = threading.Lock()
 _session_interactions: OrderedDict[str, str] = OrderedDict()
 _design_topics: OrderedDict[str, str] = OrderedDict()
 _cached_api_key: Optional[str] = None
 _client: Optional[genai.Client] = None
+
+
+def build_system_instruction() -> str:
+    """Build a dynamic system instruction anchored to the current UTC date and time."""
+    now_str = datetime.now(timezone.utc).strftime("%A, %B %d, %Y at %H:%M UTC")
+    return (
+        f"You are AI-Agent, an intelligent, accurate, and helpful AI assistant. "
+        f"The current date and time is {now_str}. "
+        "Provide clear, thorough, well-structured answers similar in quality to ChatGPT "
+        "(using headings, bullet points, or code blocks where helpful). "
+        "When [Live Web Search Context] is provided with the user's message, prioritize those "
+        "up-to-date facts, dates, and sources over older training memory, and mention dates or "
+        "sources naturally. Never present outdated information as current; if live data for a "
+        "specific real-time figure is unavailable in the context, state that clearly."
+    )
 
 
 def _resolve_server_api_key() -> Optional[str]:
@@ -95,6 +124,118 @@ def clear_session(session_id: str) -> None:
     """Clear stored interaction state for a given session ID."""
     with _lock:
         _session_interactions.pop(session_id, None)
+
+
+def needs_live_web_context(query: str) -> bool:
+    """Return True if the query asks for current, factual, or time-sensitive data."""
+    stripped = query.strip()
+    if not stripped or _SMALLTALK_PATTERN.match(stripped):
+        return False
+    return bool(_LIVE_QUERY_PATTERN.search(stripped) or "?" in stripped)
+
+
+async def _fetch_google_news(client: httpx.AsyncClient, query: str) -> List[str]:
+    try:
+        resp = await client.get(
+            "https://news.google.com/rss/search",
+            params={"q": query, "hl": "en-US", "gl": "US", "ceid": "US:en"},
+        )
+        if resp.status_code != 200 or not resp.text:
+            return []
+        root = ET.fromstring(resp.text)
+        items: List[str] = []
+        for item in root.findall(".//item")[:5]:
+            title = (item.findtext("title") or "").strip()
+            pub_date = (item.findtext("pubDate") or "").strip()
+            if title:
+                items.append(f"- [News | {pub_date}] {title}" if pub_date else f"- [News] {title}")
+        return items
+    except Exception as exc:
+        logger.debug("Google News RSS lookup skipped: %s", exc)
+        return []
+
+
+async def _fetch_wikipedia_summaries(client: httpx.AsyncClient, query: str) -> List[str]:
+    try:
+        resp = await client.get(
+            "https://en.wikipedia.org/w/api.php",
+            params={
+                "action": "query",
+                "generator": "search",
+                "gsrsearch": query,
+                "gsrlimit": 2,
+                "prop": "extracts",
+                "exintro": 1,
+                "explaintext": 1,
+                "exchars": 450,
+                "format": "json",
+            },
+            headers={"User-Agent": "AIAgentStudio/1.0 (https://github.com/siddhi7921/AI-Agent)"},
+        )
+        if resp.status_code != 200:
+            return []
+        pages = resp.json().get("query", {}).get("pages", {})
+        results: List[str] = []
+        for page in pages.values():
+            title = (page.get("title") or "").strip()
+            extract = _HTML_TAG_PATTERN.sub("", (page.get("extract") or "")).strip()
+            extract = " ".join(extract.split())
+            if title and extract:
+                results.append(f"- [Wikipedia: {title}] {extract}")
+        return results
+    except Exception as exc:
+        logger.debug("Wikipedia lookup skipped: %s", exc)
+        return []
+
+
+async def fetch_live_web_context(query: str) -> str:
+    """Fetch recent news and reference snippets concurrently for real-time grounding."""
+    if not needs_live_web_context(query):
+        return ""
+
+    clean_query = " ".join(query.strip().split())[:200]
+    try:
+        async with httpx.AsyncClient(timeout=3.0, follow_redirects=True) as http_client:
+            news_items, wiki_items = await asyncio.gather(
+                _fetch_google_news(http_client, clean_query),
+                _fetch_wikipedia_summaries(http_client, clean_query),
+            )
+    except Exception as exc:
+        logger.debug("Live web context lookup failed: %s", exc)
+        return ""
+
+    combined = news_items + wiki_items
+    if not combined:
+        return ""
+    now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    return f"[Live Web Search Context retrieved at {now_str}]\n" + "\n".join(combined)
+
+
+def format_prompt_with_context(
+    user_input: str,
+    history: Optional[List[Dict[str, str]]] = None,
+    live_context: str = "",
+) -> str:
+    """Assemble conversation history, live web grounding, and the current user message."""
+    sections: List[str] = []
+    if history:
+        turns = []
+        for msg in history[-10:]:
+            role_label = "User" if msg.get("role") == "user" else "Assistant"
+            text = (msg.get("content") or "").strip()
+            if text:
+                turns.append(f"{role_label}: {text}")
+        if turns:
+            sections.append("[Conversation History]\n" + "\n".join(turns))
+
+    if live_context:
+        sections.append(live_context)
+
+    if not sections:
+        return user_input
+
+    sections.append(f"[Current User Message]\n{user_input}")
+    return "\n\n".join(sections)
 
 
 def extract_design_topic(prompt: str) -> str:
@@ -197,8 +338,8 @@ async def handle_design_tool(
     design_url = f"{prefix}{path}" if prefix else path
 
     response_message = (
-        f"Design complete! I've created a concept preview for '{design_topic}'. "
-        "You can inspect the preview below or open the full SVG asset."
+        f"Design complete! I've created a 3D concept preview for '{design_topic}'. "
+        "You can inspect or expand the preview below, or open the full SVG asset."
     )
     return response_message, design_url
 
@@ -213,14 +354,14 @@ def _is_transient_overload(exc: Exception) -> bool:
 
 def _create_interaction_sync(
     active_client: genai.Client,
-    user_input: str,
+    prompt_input: str,
     previous_interaction_id: Optional[str],
     model_name: str = DEFAULT_MODEL,
 ) -> Tuple[Optional[str], Optional[str]]:
-    kwargs = {
+    kwargs: Dict[str, Any] = {
         "model": model_name,
-        "input": user_input,
-        "system_instruction": SYSTEM_INSTRUCTION,
+        "input": prompt_input,
+        "system_instruction": build_system_instruction(),
         "timeout": 15.0,
     }
     if previous_interaction_id:
@@ -262,14 +403,20 @@ async def handle_llm_query(
     user_input: str,
     session_id: str,
     api_key: Optional[str] = None,
+    history: Optional[List[Dict[str, str]]] = None,
 ) -> str:
-    """Handle general AI queries using the Gemini Interactions API with per-session memory."""
+    """Handle AI queries using Gemini with live web grounding and conversation continuity."""
     active_client, client_error = _resolve_active_client(api_key)
     if active_client is None:
         return client_error or _build_missing_key_message()
 
-    with _lock:
-        previous_id = _session_interactions.get(session_id)
+    live_context = await fetch_live_web_context(user_input)
+    prompt_input = format_prompt_with_context(user_input, history=history, live_context=live_context)
+
+    previous_id: Optional[str] = None
+    if not history:
+        with _lock:
+            previous_id = _session_interactions.get(session_id)
 
     models_to_try = _candidate_models()
     last_exc: Optional[Exception] = None
@@ -278,11 +425,11 @@ async def handle_llm_query(
             output_text, interaction_id = await asyncio.to_thread(
                 _create_interaction_sync,
                 active_client,
-                user_input,
+                prompt_input,
                 previous_id,
                 model_name,
             )
-            if interaction_id:
+            if interaction_id and not history:
                 with _lock:
                     _set_bounded(_session_interactions, session_id, interaction_id)
 

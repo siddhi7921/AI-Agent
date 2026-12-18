@@ -37,8 +37,13 @@ def test_detect_intent_word_boundaries():
     assert detect_intent("Design a modern logo") == "design"
     assert detect_intent("Please create a UI banner") == "design"
     assert detect_intent("Make a YouTube thumbnail") == "design"
+    assert detect_intent("Any prompt", mode="design") == "design"
+    assert detect_intent("Design a modern logo", mode="chat") == "chat"
 
-    # Words containing "ui" or "ux" as substrings must stay in chat intent
+    # Questions mentioning design/ui/graphic should stay in chat intent
+    assert detect_intent("What is UI/UX design?") == "chat"
+    assert detect_intent("Explain system design interview patterns") == "chat"
+    assert detect_intent("Nvidia graphic card price today") == "chat"
     assert detect_intent("How do I build a quick Python guide?") == "chat"
     assert detect_intent("Recommend luxury travel destinations") == "chat"
 
@@ -209,3 +214,43 @@ def test_transient_overload_falls_back_to_secondary_model(monkeypatch):
     assert res.status_code == 200
     assert res.json()["message"] == "Fallback succeeded"
     assert attempted_models == [ai_core.DEFAULT_MODEL, ai_core.FALLBACK_MODEL]
+
+
+def test_live_web_context_and_stateless_history_injection(monkeypatch):
+    captured = {}
+
+    async def fake_fetch_live_web_context(query: str) -> str:
+        return "[Live Web Search Context retrieved at 2026-12-18 15:25 UTC]\n- [News] Latest release test"
+
+    class FakeInteractions:
+        def create(self, **kwargs):
+            captured.update(kwargs)
+            return SimpleNamespace(id="int-live-1", output_text="Current grounded answer")
+
+    fake_client = SimpleNamespace(interactions=FakeInteractions())
+    monkeypatch.setattr(ai_core, "get_gemini_client", lambda: fake_client)
+    monkeypatch.setattr(ai_core, "fetch_live_web_context", fake_fetch_live_web_context)
+
+    assert ai_core.needs_live_web_context("What is the latest news today?") is True
+    assert ai_core.needs_live_web_context("Hi!") is False
+
+    res = client.post(
+        "/api/chat",
+        json={
+            "user_input": "What is the latest news today?",
+            "session_id": "sess-live",
+            "mode": "chat",
+            "history": [
+                {"role": "user", "content": "My name is Alex"},
+                {"role": "agent", "content": "Nice to meet you, Alex!"},
+            ],
+        },
+    )
+    assert res.status_code == 200
+    assert res.json()["message"] == "Current grounded answer"
+    assert "[Conversation History]" in captured["input"]
+    assert "My name is Alex" in captured["input"]
+    assert "[Live Web Search Context" in captured["input"]
+    assert "Latest release test" in captured["input"]
+    assert "previous_interaction_id" not in captured
+    assert "UTC" in captured["system_instruction"]

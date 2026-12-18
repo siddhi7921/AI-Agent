@@ -1,6 +1,8 @@
 import {
+  AgentMode,
   AgentResponse,
   BackendHealthStatus,
+  ChatHistoryItem,
   ChatRequestPayload,
 } from '../types/AgentTypes';
 
@@ -101,22 +103,29 @@ export async function checkBackendHealth(): Promise<BackendHealthStatus> {
 export async function callAgentApi(
   userInput: string,
   sessionId: string,
-  apiKey?: string,
-  timeoutMs = 30000
+  options?: {
+    apiKey?: string;
+    mode?: AgentMode;
+    history?: ChatHistoryItem[];
+    timeoutMs?: number;
+  }
 ): Promise<AgentResponse> {
   const { chatUrl } = resolveEndpoints();
   const controller = new AbortController();
+  const timeoutMs = options?.timeoutMs ?? 30000;
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
 
   const payload: ChatRequestPayload = {
     user_input: userInput,
     session_id: sessionId,
+    mode: options?.mode ?? 'auto',
+    history: options?.history ?? [],
   };
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
-  const trimmedKey = apiKey?.trim();
+  const trimmedKey = options?.apiKey?.trim();
   if (trimmedKey) {
     headers['X-Gemini-Api-Key'] = trimmedKey;
   }

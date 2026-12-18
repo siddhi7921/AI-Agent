@@ -7,12 +7,10 @@ import {
   resetSession,
   setStoredApiKey,
 } from '../services/agentApi';
-import { AgentMessage } from '../types/AgentTypes';
+import { AgentMessage, AgentMode, ChatHistoryItem } from '../types/AgentTypes';
 import { AgentAvatar3D, HoloCube3D } from './AgentAvatar3D';
 import { DesignPreviewModal } from './DesignPreviewModal';
 import { MessageContent } from './MessageContent';
-
-type AgentMode = 'auto' | 'chat' | 'design';
 
 interface PromptCard {
   category: string;
@@ -52,9 +50,9 @@ const PROMPT_DECK: PromptCard[] = [
     mode: 'design',
   },
   {
-    category: 'Neural Chat',
-    title: 'Smart Concept Breakdown',
-    prompt: 'Explain how retrieval-augmented generation works in 4 bullet points',
+    category: 'Live Data',
+    title: 'Latest AI & Tech News',
+    prompt: 'What are the latest AI and technology news headlines today?',
     mode: 'chat',
   },
   {
@@ -64,8 +62,6 @@ const PROMPT_DECK: PromptCard[] = [
     mode: 'chat',
   },
 ];
-
-const DESIGN_KEYWORD_REGEX = /\b(design|ui|ux|banner|poster|logo|thumbnail|graphic|illustration)\b/i;
 
 function createMessageId(prefix: string): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -140,10 +136,12 @@ const ChatWindow: React.FC = () => {
       if (!trimmed || isLoading) return;
 
       const activeMode = explicitMode ?? mode;
-      const payloadInput =
-        activeMode === 'design' && !DESIGN_KEYWORD_REGEX.test(trimmed)
-          ? `Design ${trimmed}`
-          : trimmed;
+      const history: ChatHistoryItem[] = messages
+        .filter((m): m is AgentMessage & { role: 'user' | 'agent' } =>
+          m.role === 'user' || m.role === 'agent'
+        )
+        .slice(-10)
+        .map((m) => ({ role: m.role, content: m.content }));
 
       const userMessage: AgentMessage = {
         id: createMessageId('u'),
@@ -157,7 +155,11 @@ const ChatWindow: React.FC = () => {
       setIsLoading(true);
 
       try {
-        const response = await callAgentApi(payloadInput, sessionId, userApiKey);
+        const response = await callAgentApi(trimmed, sessionId, {
+          apiKey: userApiKey,
+          mode: activeMode,
+          history,
+        });
         setBackendOnline(true);
 
         const agentMessage: AgentMessage = {
@@ -187,7 +189,7 @@ const ChatWindow: React.FC = () => {
         setIsLoading(false);
       }
     },
-    [isLoading, mode, sessionId, userApiKey]
+    [isLoading, messages, mode, sessionId, userApiKey]
   );
 
   const handleSendMessage = useCallback(() => {

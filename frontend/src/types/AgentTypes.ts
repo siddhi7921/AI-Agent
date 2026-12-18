@@ -1,5 +1,12 @@
 export type MessageRole = 'user' | 'agent' | 'system';
 
+export type AgentMode = 'auto' | 'chat' | 'design';
+
+export interface ChatHistoryItem {
+  role: 'user' | 'agent';
+  content: string;
+}
+
 export interface AgentMessage {
   id: string;
   role: MessageRole;
@@ -19,6 +26,8 @@ export interface AgentResponse {
 export interface ChatRequestPayload {
   user_input: string;
   session_id: string;
+  mode?: AgentMode;
+  history?: ChatHistoryItem[];
 }
 
 export interface BackendHealthStatus {

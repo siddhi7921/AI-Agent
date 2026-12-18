@@ -3,7 +3,7 @@
 import logging
 import os
 import re
-from typing import Optional
+from typing import List, Literal, Optional
 
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -33,7 +33,10 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 DESIGN_INTENT_PATTERN = re.compile(
-    r"\b(design|ui|ux|banner|poster|logo|thumbnail|graphic|illustration)\b",
+    r"^\s*design\b|"
+    r"\b(?:design|create|generate|make|draw|sketch|mockup)\s+"
+    r"(?:me\s+)?(?:(?:a|an|the|some)\s+)?(?:[\w-]+\s+){0,4}?"
+    r"(?:logo|poster|banner|thumbnail|ui|ux|graphic|illustration|icon|flyer|card|mockup|design)\b",
     re.IGNORECASE,
 )
 DESIGN_ID_PATTERN = re.compile(r"^[a-f0-9]{12,32}$")
@@ -47,7 +50,7 @@ def _parse_allowed_origins() -> list[str]:
 
 allowed_origins = _parse_allowed_origins()
 
-app = FastAPI(title="AI Agent Backend", version="1.0.0")
+app = FastAPI(title="AI Agent Backend", version="1.1.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -58,11 +61,20 @@ app.add_middleware(
 )
 
 
+class ChatHistoryItem(BaseModel):
+    """A single prior turn in the conversation."""
+
+    role: Literal["user", "agent"]
+    content: str = Field(..., min_length=1, max_length=8000)
+
+
 class ChatRequest(BaseModel):
     """Incoming chat payload from the frontend client."""
 
     user_input: str = Field(..., min_length=1, max_length=8000)
     session_id: str = Field(default="default-session", min_length=1, max_length=128)
+    mode: Literal["auto", "chat", "design"] = "auto"
+    history: List[ChatHistoryItem] = Field(default_factory=list, max_length=20)
 
     @field_validator("user_input")
     @classmethod
@@ -88,8 +100,12 @@ class AgentResponse(BaseModel):
     session_id: str = "default-session"
 
 
-def detect_intent(text: str) -> str:
-    """Detect whether a user message asks for visual design or general chat."""
+def detect_intent(text: str, mode: str = "auto") -> str:
+    """Detect whether a request asks for visual design or general AI chat."""
+    if mode == "chat":
+        return "chat"
+    if mode == "design":
+        return "design"
     if DESIGN_INTENT_PATTERN.search(text):
         return "design"
     return "chat"
@@ -120,9 +136,9 @@ async def chat_text(
     x_gemini_api_key: Optional[str] = Header(default=None, alias="X-Gemini-Api-Key"),
 ) -> AgentResponse:
     """Process a user chat message and route between design and LLM handlers."""
-    logger.info("[SESSION %s] Incoming message: %s", payload.session_id, payload.user_input)
+    logger.info("[SESSION %s] Incoming message (mode=%s): %s", payload.session_id, payload.mode, payload.user_input)
 
-    intent = detect_intent(payload.user_input)
+    intent = detect_intent(payload.user_input, mode=payload.mode)
     logger.info("Detected intent: %s", intent)
 
     response_message = ""
@@ -147,10 +163,12 @@ async def chat_text(
             )
     else:
         try:
+            history_dicts = [{"role": item.role, "content": item.content} for item in payload.history]
             response_message = await handle_llm_query(
                 payload.user_input,
                 payload.session_id,
                 api_key=x_gemini_api_key,
+                history=history_dicts,
             )
         except Exception as exc:
             logger.error("LLM processing error: %s", exc)
