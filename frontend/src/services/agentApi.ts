@@ -1,7 +1,12 @@
-import { AgentResponse, ChatRequestPayload } from '../types/AgentTypes';
+import {
+  AgentResponse,
+  BackendHealthStatus,
+  ChatRequestPayload,
+} from '../types/AgentTypes';
 
 const DEFAULT_API_BASE = import.meta.env.PROD ? '/api' : 'http://localhost:8000';
 const SESSION_STORAGE_KEY = 'ai_agent_session_id';
+const API_KEY_STORAGE_KEY = 'ai_agent_gemini_api_key';
 
 function resolveEndpoints(): { chatUrl: string; baseUrl: string } {
   const configured = (import.meta.env.VITE_API_URL || DEFAULT_API_BASE).trim().replace(/\/+$/, '');
@@ -31,6 +36,27 @@ export function getSessionId(): string {
   }
 }
 
+export function getStoredApiKey(): string {
+  try {
+    return sessionStorage.getItem(API_KEY_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setStoredApiKey(apiKey: string): void {
+  try {
+    const trimmed = apiKey.trim();
+    if (trimmed) {
+      sessionStorage.setItem(API_KEY_STORAGE_KEY, trimmed);
+    } else {
+      sessionStorage.removeItem(API_KEY_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors in restricted contexts
+  }
+}
+
 export async function resetSession(currentSessionId: string): Promise<string> {
   const { baseUrl } = resolveEndpoints();
   try {
@@ -50,16 +76,23 @@ export async function resetSession(currentSessionId: string): Promise<string> {
   return nextId;
 }
 
-export async function checkBackendHealth(): Promise<boolean> {
+export async function checkBackendHealth(): Promise<BackendHealthStatus> {
   const { baseUrl } = resolveEndpoints();
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 5000);
 
   try {
     const response = await fetch(`${baseUrl}/health`, { signal: controller.signal });
-    return response.ok;
+    if (!response.ok) {
+      return { online: false, geminiConfigured: false };
+    }
+    const data = await response.json();
+    return {
+      online: true,
+      geminiConfigured: Boolean(data?.gemini_configured),
+    };
   } catch {
-    return false;
+    return { online: false, geminiConfigured: false };
   } finally {
     window.clearTimeout(timer);
   }
@@ -68,6 +101,7 @@ export async function checkBackendHealth(): Promise<boolean> {
 export async function callAgentApi(
   userInput: string,
   sessionId: string,
+  apiKey?: string,
   timeoutMs = 30000
 ): Promise<AgentResponse> {
   const { chatUrl } = resolveEndpoints();
@@ -79,10 +113,18 @@ export async function callAgentApi(
     session_id: sessionId,
   };
 
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  const trimmedKey = apiKey?.trim();
+  if (trimmedKey) {
+    headers['X-Gemini-Api-Key'] = trimmedKey;
+  }
+
   try {
     const response = await fetch(chatUrl, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(payload),
       signal: controller.signal,
     });

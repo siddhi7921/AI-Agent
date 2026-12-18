@@ -5,13 +5,14 @@ import os
 import re
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 
 try:
     from .services.ai_core import (
         clear_session,
+        get_gemini_client,
         handle_design_tool,
         handle_llm_query,
         render_design_svg,
@@ -19,6 +20,7 @@ try:
 except ImportError:
     from services.ai_core import (
         clear_session,
+        get_gemini_client,
         handle_design_tool,
         handle_llm_query,
         render_design_svg,
@@ -103,13 +105,20 @@ async def root():
 @app.get("/api/health")
 async def health():
     """Dedicated health-check endpoint."""
-    return {"status": "healthy"}
+    return {
+        "status": "healthy",
+        "gemini_configured": get_gemini_client() is not None,
+    }
 
 
 @app.post("/chat", response_model=AgentResponse)
 @app.post("/api/chat", response_model=AgentResponse)
 @app.post("/api/v1/chat", response_model=AgentResponse)
-async def chat_text(payload: ChatRequest, request: Request) -> AgentResponse:
+async def chat_text(
+    payload: ChatRequest,
+    request: Request,
+    x_gemini_api_key: Optional[str] = Header(default=None, alias="X-Gemini-Api-Key"),
+) -> AgentResponse:
     """Process a user chat message and route between design and LLM handlers."""
     logger.info("[SESSION %s] Incoming message: %s", payload.session_id, payload.user_input)
 
@@ -141,6 +150,7 @@ async def chat_text(payload: ChatRequest, request: Request) -> AgentResponse:
             response_message = await handle_llm_query(
                 payload.user_input,
                 payload.session_id,
+                api_key=x_gemini_api_key,
             )
         except Exception as exc:
             logger.error("LLM processing error: %s", exc)

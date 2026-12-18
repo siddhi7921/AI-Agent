@@ -3,7 +3,9 @@ import {
   callAgentApi,
   checkBackendHealth,
   getSessionId,
+  getStoredApiKey,
   resetSession,
+  setStoredApiKey,
 } from '../services/agentApi';
 import { AgentMessage } from '../types/AgentTypes';
 
@@ -30,13 +32,19 @@ const ChatWindow: React.FC = () => {
   const [isLoading, setIsLoading] = useState(false);
   const [sessionId, setSessionId] = useState<string>(() => getSessionId());
   const [backendOnline, setBackendOnline] = useState<boolean | null>(null);
+  const [serverGeminiConfigured, setServerGeminiConfigured] = useState<boolean>(true);
+  const [userApiKey, setUserApiKey] = useState<string>(() => getStoredApiKey());
+  const [apiKeyDraft, setApiKeyDraft] = useState<string>(() => getStoredApiKey());
+  const [showKeyPanel, setShowKeyPanel] = useState(false);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let active = true;
-    checkBackendHealth().then((ok) => {
-      if (active) setBackendOnline(ok);
+    checkBackendHealth().then((status) => {
+      if (!active) return;
+      setBackendOnline(status.online);
+      setServerGeminiConfigured(status.geminiConfigured);
     });
     return () => {
       active = false;
@@ -46,6 +54,8 @@ const ChatWindow: React.FC = () => {
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, isLoading]);
+
+  const hasLiveGemini = serverGeminiConfigured || Boolean(userApiKey.trim());
 
   const sendPrompt = useCallback(
     async (rawText: string) => {
@@ -64,7 +74,7 @@ const ChatWindow: React.FC = () => {
       setIsLoading(true);
 
       try {
-        const response = await callAgentApi(trimmed, sessionId);
+        const response = await callAgentApi(trimmed, sessionId, userApiKey);
         setBackendOnline(true);
 
         const agentMessage: AgentMessage = {
@@ -94,7 +104,7 @@ const ChatWindow: React.FC = () => {
         setIsLoading(false);
       }
     },
-    [isLoading, sessionId]
+    [isLoading, sessionId, userApiKey]
   );
 
   const handleSendMessage = useCallback(() => {
@@ -108,6 +118,21 @@ const ChatWindow: React.FC = () => {
     setMessages([]);
     setFailedImages({});
   }, [isLoading, sessionId]);
+
+  const handleSaveApiKey = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = apiKeyDraft.trim();
+    setStoredApiKey(cleaned);
+    setUserApiKey(cleaned);
+    setShowKeyPanel(false);
+  };
+
+  const handleClearApiKey = () => {
+    setStoredApiKey('');
+    setUserApiKey('');
+    setApiKeyDraft('');
+    setShowKeyPanel(false);
+  };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -129,33 +154,100 @@ const ChatWindow: React.FC = () => {
             <div className="flex items-center gap-1.5 text-xs text-slate-300">
               <span
                 className={`inline-block h-2 w-2 rounded-full ${
-                  backendOnline === true
-                    ? 'bg-emerald-400'
-                    : backendOnline === false
-                      ? 'bg-rose-400'
+                  backendOnline === false
+                    ? 'bg-rose-400'
+                    : backendOnline === true && hasLiveGemini
+                      ? 'bg-emerald-400'
                       : 'bg-amber-300'
                 }`}
               />
               <span>
-                {backendOnline === true
-                  ? 'Backend connected'
-                  : backendOnline === false
-                    ? 'Backend offline'
+                {backendOnline === false
+                  ? 'Backend offline'
+                  : backendOnline === true
+                    ? hasLiveGemini
+                      ? 'Connected'
+                      : 'API key needed for chat'
                     : 'Checking backend...'}
               </span>
             </div>
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => void handleResetChat()}
-          disabled={isLoading || messages.length === 0}
-          className="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-600 text-slate-200 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-        >
-          New Chat
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowKeyPanel((prev) => !prev)}
+            className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
+              userApiKey
+                ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                : 'border-slate-600 text-slate-200 hover:bg-slate-800'
+            }`}
+          >
+            {userApiKey ? 'API Key Set' : 'API Key'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleResetChat()}
+            disabled={isLoading || messages.length === 0}
+            className="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-600 text-slate-200 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+          >
+            New Chat
+          </button>
+        </div>
       </header>
+
+      {/* Optional Session API Key Panel */}
+      {showKeyPanel && (
+        <form
+          onSubmit={handleSaveApiKey}
+          className="px-5 py-3 bg-slate-800 text-slate-100 border-b border-slate-700 flex flex-col sm:flex-row gap-2 items-stretch sm:items-center"
+        >
+          <input
+            type="password"
+            value={apiKeyDraft}
+            onChange={(e) => setApiKeyDraft(e.target.value)}
+            placeholder="Paste your Gemini API key (stored only in this browser tab)..."
+            aria-label="Gemini API key"
+            className="flex-1 px-3 py-1.5 text-xs bg-slate-900 border border-slate-600 rounded-lg text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          />
+          <div className="flex gap-2">
+            <button
+              type="submit"
+              className="px-3 py-1.5 text-xs font-medium rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white transition-colors"
+            >
+              Save
+            </button>
+            {userApiKey && (
+              <button
+                type="button"
+                onClick={handleClearApiKey}
+                className="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-600 hover:bg-slate-700 text-slate-200 transition-colors"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+        </form>
+      )}
+
+      {/* Missing Server Key Notice */}
+      {backendOnline === true && !hasLiveGemini && (
+        <div className="px-5 py-2.5 bg-amber-50 border-b border-amber-200 text-amber-900 text-xs flex items-center justify-between gap-3">
+          <span>
+            Server <code>GEMINI_API_KEY</code> is not set yet. Design previews work out of the box; add{' '}
+            <code>GEMINI_API_KEY</code> in Vercel Environment Variables or enter a session key for live Gemini chat.
+          </span>
+          <button
+            type="button"
+            onClick={() => setShowKeyPanel(true)}
+            className="shrink-0 font-semibold underline hover:text-amber-700"
+          >
+            Add Key
+          </button>
+        </div>
+      )}
 
       {/* Messages Area */}
       <div className="flex-1 p-5 overflow-y-auto space-y-4 bg-slate-50">

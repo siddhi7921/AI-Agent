@@ -20,3 +20,8 @@ export interface ChatRequestPayload {
   user_input: string;
   session_id: string;
 }
+
+export interface BackendHealthStatus {
+  online: boolean;
+  geminiConfigured: boolean;
+}

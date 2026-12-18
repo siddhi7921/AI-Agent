@@ -18,14 +18,19 @@ from services import ai_core  # noqa: E402
 client = TestClient(app)
 
 
-def test_root_and_health():
+def test_root_and_health(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.setattr(ai_core, "_client", None)
+    monkeypatch.setattr(ai_core, "_cached_api_key", None)
+
     root_res = client.get("/")
     assert root_res.status_code == 200
     assert root_res.json()["status"] == "ok"
 
     health_res = client.get("/health")
     assert health_res.status_code == 200
-    assert health_res.json() == {"status": "healthy"}
+    assert health_res.json() == {"status": "healthy", "gemini_configured": False}
 
 
 def test_detect_intent_word_boundaries():
@@ -63,10 +68,13 @@ def test_chat_design_intent_and_svg_serving():
     assert "tech conference poster" in svg_res.text
 
 
-def test_api_prefix_routes_and_stateless_svg_topic():
+def test_api_prefix_routes_and_stateless_svg_topic(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+
     health_res = client.get("/api/health")
     assert health_res.status_code == 200
-    assert health_res.json() == {"status": "healthy"}
+    assert health_res.json() == {"status": "healthy", "gemini_configured": False}
 
     res = client.post(
         "/api/chat",
@@ -94,9 +102,12 @@ def test_chat_rejects_whitespace_only_input():
     assert res.status_code == 422
 
 
-def test_chat_fallback_when_api_key_missing(monkeypatch):
+def test_chat_fallback_when_api_key_missing_local_and_vercel(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("VERCEL", raising=False)
     monkeypatch.setattr(ai_core, "_client", None)
-    monkeypatch.setattr(ai_core, "_client_initialized", True)
+    monkeypatch.setattr(ai_core, "_cached_api_key", None)
 
     res = client.post(
         "/api/v1/chat",
@@ -106,6 +117,47 @@ def test_chat_fallback_when_api_key_missing(monkeypatch):
     data = res.json()
     assert data["intent"] == "chat"
     assert "GEMINI_API_KEY" in data["message"]
+    assert "backend/.env" in data["message"]
+
+    monkeypatch.setenv("VERCEL", "1")
+    res_vercel = client.post(
+        "/api/chat",
+        json={"user_input": "Hello there!", "session_id": "s-missing-key"},
+    )
+    assert res_vercel.status_code == 200
+    assert "Vercel Project Settings" in res_vercel.json()["message"]
+
+
+def test_google_api_key_fallback_resolution(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-google-key")
+    assert ai_core._resolve_server_api_key() == "test-google-key"
+
+
+def test_per_request_header_api_key(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    captured_keys = []
+
+    class FakeInteractions:
+        def create(self, **kwargs):
+            return SimpleNamespace(id="int-hdr-1", output_text="Header key works!")
+
+    def fake_client_ctor(api_key=None):
+        captured_keys.append(api_key)
+        return SimpleNamespace(interactions=FakeInteractions())
+
+    monkeypatch.setattr(ai_core.genai, "Client", fake_client_ctor)
+    ai_core.clear_session("sess-header")
+
+    res = client.post(
+        "/api/chat",
+        headers={"X-Gemini-Api-Key": "user-session-key"},
+        json={"user_input": "Hi there", "session_id": "sess-header"},
+    )
+    assert res.status_code == 200
+    assert res.json()["message"] == "Header key works!"
+    assert captured_keys == ["user-session-key"]
 
 
 def test_chat_session_continuity_and_reset(monkeypatch):
@@ -118,8 +170,7 @@ def test_chat_session_continuity_and_reset(monkeypatch):
             return SimpleNamespace(id=f"int-{idx}", output_text=f"Reply {idx}")
 
     fake_client = SimpleNamespace(interactions=FakeInteractions())
-    monkeypatch.setattr(ai_core, "_client", fake_client)
-    monkeypatch.setattr(ai_core, "_client_initialized", True)
+    monkeypatch.setattr(ai_core, "get_gemini_client", lambda: fake_client)
     ai_core.clear_session("sess-42")
 
     res1 = client.post("/chat", json={"user_input": "Hi, I am Sam", "session_id": "sess-42"})

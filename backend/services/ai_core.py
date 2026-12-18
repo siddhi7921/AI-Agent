@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_MODEL = os.getenv("GEMINI_MODEL", "gemini-4-hydrogen")
 MAX_CACHED_ITEMS = 500
+PLACEHOLDER_KEYS = {"your_gemini_api_key_here", "your_api_key_here", ""}
 
 SYSTEM_INSTRUCTION = (
     "You are the AI Agent, a helpful, friendly, and concise assistant. "
@@ -35,30 +36,50 @@ _DESIGN_TOPIC_PATTERN = re.compile(
 _lock = threading.Lock()
 _session_interactions: OrderedDict[str, str] = OrderedDict()
 _design_topics: OrderedDict[str, str] = OrderedDict()
+_cached_api_key: Optional[str] = None
 _client: Optional[genai.Client] = None
-_client_initialized = False
+
+
+def _resolve_server_api_key() -> Optional[str]:
+    for env_name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        candidate = os.getenv(env_name, "").strip()
+        if candidate and candidate not in PLACEHOLDER_KEYS:
+            return candidate
+    return None
 
 
 def get_gemini_client() -> Optional[genai.Client]:
-    """Lazily initialize and return the Gemini API client if an API key is configured."""
-    global _client, _client_initialized
+    """Initialize and return the Gemini API client if a server API key is configured."""
+    global _client, _cached_api_key
+    api_key = _resolve_server_api_key()
+    if not api_key:
+        return None
+
     with _lock:
-        if _client_initialized:
+        if _client is not None and _cached_api_key == api_key:
             return _client
-
-        api_key = os.getenv("GEMINI_API_KEY", "").strip()
-        _client_initialized = True
-        if not api_key or api_key == "your_gemini_api_key_here":
-            logger.warning("GEMINI_API_KEY is not configured; LLM responses will use fallback messaging.")
-            _client = None
-            return None
-
         try:
             _client = genai.Client(api_key=api_key)
+            _cached_api_key = api_key
         except Exception as exc:
             logger.error("Failed to initialize Gemini client: %s", exc)
             _client = None
+            _cached_api_key = None
         return _client
+
+
+def _build_missing_key_message() -> str:
+    if os.getenv("VERCEL"):
+        return (
+            "The server GEMINI_API_KEY is not configured yet. "
+            "Add GEMINI_API_KEY in Vercel Project Settings -> Environment Variables and redeploy, "
+            "or click 'API Key' in the header to enter your own Gemini API key for this session."
+        )
+    return (
+        "The Gemini API key is not configured yet. "
+        "Set GEMINI_API_KEY in backend/.env to enable live AI responses, "
+        "or click 'API Key' in the header to use a key for this session."
+    )
 
 
 def _set_bounded(cache: OrderedDict[str, str], key: str, value: str) -> None:
@@ -90,7 +111,6 @@ def render_design_svg(design_id: str, topic: Optional[str] = None) -> str:
     with _lock:
         resolved_topic = topic or _design_topics.get(design_id, "AI Design Concept")
 
-    # Derive accent colors deterministically from the design_id hex digest
     seed = int(design_id[:6], 16) if len(design_id) >= 6 else 0x4F46E5
     hue_primary = seed % 360
     hue_secondary = (hue_primary + 42) % 360
@@ -168,14 +188,24 @@ def _create_interaction_sync(
     return getattr(interaction, "output_text", None), getattr(interaction, "id", None)
 
 
-async def handle_llm_query(user_input: str, session_id: str) -> str:
+async def handle_llm_query(
+    user_input: str,
+    session_id: str,
+    api_key: Optional[str] = None,
+) -> str:
     """Handle general AI queries using the Gemini Interactions API with per-session memory."""
-    active_client = get_gemini_client()
+    override_key = api_key.strip() if api_key else ""
+    if override_key:
+        try:
+            active_client: Optional[genai.Client] = genai.Client(api_key=override_key)
+        except Exception as exc:
+            logger.error("Failed to initialize Gemini client with session key: %s", exc)
+            return "The provided Gemini API key is invalid. Please check it and try again."
+    else:
+        active_client = get_gemini_client()
+
     if active_client is None:
-        return (
-            "The Gemini API key is not configured yet. "
-            "Set GEMINI_API_KEY in backend/.env to enable live AI responses."
-        )
+        return _build_missing_key_message()
 
     with _lock:
         previous_id = _session_interactions.get(session_id)
@@ -196,4 +226,7 @@ async def handle_llm_query(user_input: str, session_id: str) -> str:
         return "I processed your request, but did not receive a text response. Please try rephrasing."
     except Exception as exc:
         logger.error("Gemini API error for session %s: %s", session_id, exc)
+        err_text = str(exc).lower()
+        if "api_key_invalid" in err_text or "api key not valid" in err_text or "401" in err_text:
+            return "The Gemini API key was rejected by Google Gemini. Please verify your key and try again."
         return "I'm having trouble connecting to the AI service right now. Please try again later."
