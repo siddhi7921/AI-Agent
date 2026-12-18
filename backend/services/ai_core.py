@@ -124,23 +124,53 @@ def render_design_svg(design_id: str, topic: Optional[str] = None) -> str:
         f'aria-label="Design preview for {safe_topic}">'
         "<defs>"
         f'<linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">'
-        f'<stop offset="0%" stop-color="hsl({hue_primary}, 75%, 24%)" />'
-        f'<stop offset="100%" stop-color="hsl({hue_secondary}, 78%, 42%)" />'
+        f'<stop offset="0%" stop-color="#070b18" />'
+        f'<stop offset="55%" stop-color="hsl({hue_primary}, 72%, 20%)" />'
+        f'<stop offset="100%" stop-color="hsl({hue_secondary}, 78%, 34%)" />'
+        "</linearGradient>"
+        f'<linearGradient id="cubeTop" x1="0%" y1="0%" x2="100%" y2="100%">'
+        f'<stop offset="0%" stop-color="hsl({hue_primary}, 95%, 72%)" />'
+        f'<stop offset="100%" stop-color="hsl({hue_secondary}, 90%, 60%)" />'
+        "</linearGradient>"
+        f'<linearGradient id="cubeLeft" x1="0%" y1="0%" x2="0%" y2="100%">'
+        f'<stop offset="0%" stop-color="hsl({hue_primary}, 85%, 52%)" />'
+        f'<stop offset="100%" stop-color="hsl({hue_primary}, 75%, 28%)" />'
+        "</linearGradient>"
+        f'<linearGradient id="cubeRight" x1="0%" y1="0%" x2="0%" y2="100%">'
+        f'<stop offset="0%" stop-color="hsl({hue_secondary}, 85%, 45%)" />'
+        f'<stop offset="100%" stop-color="hsl({hue_secondary}, 75%, 22%)" />'
         "</linearGradient>"
         "</defs>"
         '<rect width="800" height="500" rx="24" fill="url(#bg)" />'
-        f'<circle cx="670" cy="110" r="95" fill="hsla({hue_secondary}, 90%, 72%, 0.18)" />'
-        f'<circle cx="130" cy="410" r="120" fill="hsla({hue_primary}, 90%, 75%, 0.14)" />'
-        '<rect x="56" y="64" width="156" height="34" rx="17" fill="rgba(255,255,255,0.16)" />'
-        '<text x="134" y="86" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" '
-        'font-size="13" font-weight="600" fill="#FFFFFF" letter-spacing="1.2">DESIGN PREVIEW</text>'
-        '<text x="56" y="235" font-family="system-ui, -apple-system, sans-serif" '
-        'font-size="36" font-weight="700" fill="#FFFFFF">'
+        '<g opacity="0.14" stroke="#67e8f9" stroke-width="1">'
+        '<line x1="0" y1="380" x2="800" y2="380" />'
+        '<line x1="0" y1="425" x2="800" y2="425" />'
+        '<line x1="0" y1="465" x2="800" y2="465" />'
+        '<line x1="160" y1="340" x2="40" y2="500" />'
+        '<line x1="320" y1="340" x2="260" y2="500" />'
+        '<line x1="480" y1="340" x2="540" y2="500" />'
+        '<line x1="640" y1="340" x2="760" y2="500" />'
+        "</g>"
+        f'<circle cx="640" cy="235" r="135" fill="hsla({hue_secondary}, 90%, 65%, 0.14)" />'
+        f'<ellipse cx="640" cy="235" rx="145" ry="44" transform="rotate(-18 640 235)" '
+        f'fill="none" stroke="hsla({hue_primary}, 95%, 72%, 0.5)" stroke-width="2" />'
+        '<g transform="translate(640, 235)">'
+        '<polygon points="0,-78 68,-39 0,0 -68,-39" fill="url(#cubeTop)" />'
+        '<polygon points="-68,-39 0,0 0,78 -68,39" fill="url(#cubeLeft)" />'
+        '<polygon points="68,-39 0,0 0,78 68,39" fill="url(#cubeRight)" />'
+        "</g>"
+        '<rect x="52" y="58" width="176" height="34" rx="17" fill="rgba(255,255,255,0.12)" '
+        'stroke="rgba(255,255,255,0.2)" />'
+        '<text x="140" y="80" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" '
+        'font-size="12" font-weight="700" fill="#67e8f9" letter-spacing="1.4">3D DESIGN CONCEPT</text>'
+        '<text x="52" y="218" font-family="system-ui, -apple-system, sans-serif" '
+        'font-size="34" font-weight="700" fill="#FFFFFF">'
         f"{safe_topic}</text>"
-        '<text x="56" y="282" font-family="system-ui, -apple-system, sans-serif" '
-        'font-size="18" fill="rgba(255,255,255,0.82)">Generated layout concept • Ready for refinement</text>'
-        '<rect x="56" y="340" width="210" height="54" rx="12" fill="rgba(255,255,255,0.14)" />'
-        '<text x="76" y="373" font-family="monospace" font-size="15" fill="rgba(255,255,255,0.92)">'
+        '<text x="52" y="264" font-family="system-ui, -apple-system, sans-serif" '
+        'font-size="17" fill="rgba(226,232,240,0.85)">Isometric Holo Studio Render • Vector SVG</text>'
+        '<rect x="52" y="330" width="214" height="50" rx="12" fill="rgba(15,23,42,0.7)" '
+        'stroke="rgba(103,232,249,0.35)" />'
+        '<text x="72" y="361" font-family="monospace" font-size="15" fill="#e0f2fe">'
         f"ID: {safe_id}</text>"
         "</svg>"
     )
