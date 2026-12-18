@@ -189,3 +189,23 @@ def test_chat_session_continuity_and_reset(monkeypatch):
     res3 = client.post("/chat", json={"user_input": "Start fresh", "session_id": "sess-42"})
     assert res3.status_code == 200
     assert "previous_interaction_id" not in recorded_calls[2]
+
+
+def test_transient_overload_falls_back_to_secondary_model(monkeypatch):
+    attempted_models = []
+
+    class FakeInteractions:
+        def create(self, **kwargs):
+            attempted_models.append(kwargs["model"])
+            if len(attempted_models) == 1:
+                raise RuntimeError("Error code: 503 - service_unavailable")
+            return SimpleNamespace(id="int-fb-1", output_text="Fallback succeeded")
+
+    fake_client = SimpleNamespace(interactions=FakeInteractions())
+    monkeypatch.setattr(ai_core, "get_gemini_client", lambda: fake_client)
+    ai_core.clear_session("sess-fb")
+
+    res = client.post("/chat", json={"user_input": "Hello", "session_id": "sess-fb"})
+    assert res.status_code == 200
+    assert res.json()["message"] == "Fallback succeeded"
+    assert attempted_models == [ai_core.DEFAULT_MODEL, ai_core.FALLBACK_MODEL]

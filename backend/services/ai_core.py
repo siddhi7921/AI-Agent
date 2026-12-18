@@ -19,6 +19,7 @@ load_dotenv()
 logger = logging.getLogger(__name__)
 
 DEFAULT_MODEL = os.getenv("GEMINI_MODEL", "gemini-4-hydrogen")
+FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite")
 MAX_CACHED_ITEMS = 500
 PLACEHOLDER_KEYS = {"your_gemini_api_key_here", "your_api_key_here", ""}
 
@@ -171,15 +172,25 @@ async def handle_design_tool(
     return response_message, design_url
 
 
+def _is_transient_overload(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return any(
+        marker in text
+        for marker in ("503", "service_unavailable", "high demand", "429", "timed out", "timeout")
+    )
+
+
 def _create_interaction_sync(
     active_client: genai.Client,
     user_input: str,
     previous_interaction_id: Optional[str],
+    model_name: str = DEFAULT_MODEL,
 ) -> Tuple[Optional[str], Optional[str]]:
     kwargs = {
-        "model": DEFAULT_MODEL,
+        "model": model_name,
         "input": user_input,
         "system_instruction": SYSTEM_INSTRUCTION,
+        "timeout": 15.0,
     }
     if previous_interaction_id:
         kwargs["previous_interaction_id"] = previous_interaction_id
@@ -188,45 +199,76 @@ def _create_interaction_sync(
     return getattr(interaction, "output_text", None), getattr(interaction, "id", None)
 
 
+def _resolve_active_client(api_key: Optional[str]) -> Tuple[Optional[genai.Client], Optional[str]]:
+    override_key = api_key.strip() if api_key else ""
+    if not override_key:
+        active_client = get_gemini_client()
+        if active_client is None:
+            return None, _build_missing_key_message()
+        return active_client, None
+
+    try:
+        return genai.Client(api_key=override_key), None
+    except Exception as exc:
+        logger.error("Failed to initialize Gemini client with session key: %s", exc)
+        return None, "The provided Gemini API key is invalid. Please check it and try again."
+
+
+def _candidate_models() -> Tuple[str, ...]:
+    if FALLBACK_MODEL and FALLBACK_MODEL != DEFAULT_MODEL:
+        return (DEFAULT_MODEL, FALLBACK_MODEL)
+    return (DEFAULT_MODEL,)
+
+
+def _format_gemini_error(exc: Optional[Exception]) -> str:
+    err_text = str(exc).lower() if exc else ""
+    if "api_key_invalid" in err_text or "api key not valid" in err_text or "401" in err_text:
+        return "The Gemini API key was rejected by Google Gemini. Please verify your key and try again."
+    return "I'm having trouble connecting to the AI service right now. Please try again later."
+
+
 async def handle_llm_query(
     user_input: str,
     session_id: str,
     api_key: Optional[str] = None,
 ) -> str:
     """Handle general AI queries using the Gemini Interactions API with per-session memory."""
-    override_key = api_key.strip() if api_key else ""
-    if override_key:
-        try:
-            active_client: Optional[genai.Client] = genai.Client(api_key=override_key)
-        except Exception as exc:
-            logger.error("Failed to initialize Gemini client with session key: %s", exc)
-            return "The provided Gemini API key is invalid. Please check it and try again."
-    else:
-        active_client = get_gemini_client()
-
+    active_client, client_error = _resolve_active_client(api_key)
     if active_client is None:
-        return _build_missing_key_message()
+        return client_error or _build_missing_key_message()
 
     with _lock:
         previous_id = _session_interactions.get(session_id)
 
-    try:
-        output_text, interaction_id = await asyncio.to_thread(
-            _create_interaction_sync,
-            active_client,
-            user_input,
-            previous_id,
-        )
-        if interaction_id:
-            with _lock:
-                _set_bounded(_session_interactions, session_id, interaction_id)
+    models_to_try = _candidate_models()
+    last_exc: Optional[Exception] = None
+    for idx, model_name in enumerate(models_to_try):
+        try:
+            output_text, interaction_id = await asyncio.to_thread(
+                _create_interaction_sync,
+                active_client,
+                user_input,
+                previous_id,
+                model_name,
+            )
+            if interaction_id:
+                with _lock:
+                    _set_bounded(_session_interactions, session_id, interaction_id)
 
-        if output_text and output_text.strip():
-            return output_text.strip()
-        return "I processed your request, but did not receive a text response. Please try rephrasing."
-    except Exception as exc:
-        logger.error("Gemini API error for session %s: %s", session_id, exc)
-        err_text = str(exc).lower()
-        if "api_key_invalid" in err_text or "api key not valid" in err_text or "401" in err_text:
-            return "The Gemini API key was rejected by Google Gemini. Please verify your key and try again."
-        return "I'm having trouble connecting to the AI service right now. Please try again later."
+            return output_text.strip() if output_text and output_text.strip() else (
+                "I processed your request, but did not receive a text response. Please try rephrasing."
+            )
+        except Exception as exc:
+            last_exc = exc
+            if idx < len(models_to_try) - 1 and _is_transient_overload(exc):
+                logger.warning(
+                    "Model %s unavailable (%s); retrying with fallback model %s",
+                    model_name,
+                    exc,
+                    models_to_try[idx + 1],
+                )
+                continue
+            break
+
+    logger.error("Gemini API error for session %s: %s", session_id, last_exc)
+    return _format_gemini_error(last_exc)
