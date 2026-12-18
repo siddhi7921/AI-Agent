@@ -134,9 +134,14 @@ def test_chat_fallback_when_api_key_missing_local_and_vercel(monkeypatch):
 
 
 def test_google_api_key_fallback_resolution(monkeypatch):
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    for var in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GEMINI_API_KEY", "GEMINI_KEY", "VITE_GEMINI_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("GOOGLE_API_KEY", "test-google-key")
     assert ai_core._resolve_server_api_key() == "test-google-key"
+
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.setenv("GEMINI_KEY", "test-gemini-alias")
+    assert ai_core._resolve_server_api_key() == "test-gemini-alias"
 
 
 def test_per_request_header_api_key(monkeypatch):

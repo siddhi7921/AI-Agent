@@ -72,7 +72,13 @@ def build_system_instruction() -> str:
 
 
 def _resolve_server_api_key() -> Optional[str]:
-    for env_name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+    for env_name in (
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "GOOGLE_GEMINI_API_KEY",
+        "GEMINI_KEY",
+        "VITE_GEMINI_API_KEY",
+    ):
         candidate = os.getenv(env_name, "").strip()
         if candidate and candidate not in PLACEHOLDER_KEYS:
             return candidate
