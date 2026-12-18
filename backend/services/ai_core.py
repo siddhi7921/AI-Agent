@@ -109,13 +109,11 @@ def _build_missing_key_message() -> str:
     if os.getenv("VERCEL"):
         return (
             "The server GEMINI_API_KEY is not configured yet. "
-            "Add GEMINI_API_KEY in Vercel Project Settings -> Environment Variables and redeploy, "
-            "or click 'API Key' in the header to enter your own Gemini API key for this session."
+            "Add GEMINI_API_KEY in Vercel Project Settings -> Environment Variables and redeploy."
         )
     return (
         "The Gemini API key is not configured yet. "
-        "Set GEMINI_API_KEY in backend/.env to enable live AI responses, "
-        "or click 'API Key' in the header to use a key for this session."
+        "Set GEMINI_API_KEY in backend/.env to enable live AI responses."
     )
 
 
