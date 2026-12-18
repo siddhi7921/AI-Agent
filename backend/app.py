@@ -1,99 +1,176 @@
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-from typing import Optional
+"""FastAPI application entrypoint for the AI Agent backend."""
+
 import logging
-import asyncio
+import os
+import re
+from typing import Optional
 
-from .services.ai_core import handle_design_tool, handle_llm_query
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field, field_validator
 
-# ---------------------------------------------------
-# App Initialization
-# ---------------------------------------------------
-app = FastAPI(title="AI Agent Backend")
+try:
+    from .services.ai_core import (
+        clear_session,
+        handle_design_tool,
+        handle_llm_query,
+        render_design_svg,
+    )
+except ImportError:
+    from services.ai_core import (
+        clear_session,
+        handle_design_tool,
+        handle_llm_query,
+        render_design_svg,
+    )
 
-# Enable CORS for all origins (you can limit this later)
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+logger = logging.getLogger(__name__)
+
+DESIGN_INTENT_PATTERN = re.compile(
+    r"\b(design|ui|ux|banner|poster|logo|thumbnail|graphic|illustration)\b",
+    re.IGNORECASE,
+)
+DESIGN_ID_PATTERN = re.compile(r"^[a-f0-9]{12,32}$")
+
+
+def _parse_allowed_origins() -> list[str]:
+    raw = os.getenv("ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
+    origins = [origin.strip() for origin in raw.split(",") if origin.strip()]
+    return origins or ["*"]
+
+
+allowed_origins = _parse_allowed_origins()
+
+app = FastAPI(title="AI Agent Backend", version="1.0.0")
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=allowed_origins,
+    allow_credentials="*" not in allowed_origins,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# ---------------------------------------------------
-# Data Models
-# ---------------------------------------------------
+
 class ChatRequest(BaseModel):
-    user_input: str
-    session_id: str
+    """Incoming chat payload from the frontend client."""
+
+    user_input: str = Field(..., min_length=1, max_length=8000)
+    session_id: str = Field(default="default-session", min_length=1, max_length=128)
+
+    @field_validator("user_input")
+    @classmethod
+    def validate_user_input(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("user_input must not be empty or whitespace only.")
+        return stripped
+
+    @field_validator("session_id")
+    @classmethod
+    def validate_session_id(cls, value: str) -> str:
+        stripped = value.strip()
+        return stripped or "default-session"
+
 
 class AgentResponse(BaseModel):
+    """Structured response returned by the AI Agent."""
+
     message: str
     design_result_url: Optional[str] = None
+    intent: str = "chat"
+    session_id: str = "default-session"
 
 
-# ---------------------------------------------------
-# HELPER — Better Intent Detection
-# ---------------------------------------------------
 def detect_intent(text: str) -> str:
-    text = text.lower()
-
-    design_keywords = ["design", "ui", "ux", "banner", "poster", "logo", "thumbnail"]
-    if any(word in text for word in design_keywords):
+    """Detect whether a user message asks for visual design or general chat."""
+    if DESIGN_INTENT_PATTERN.search(text):
         return "design"
-
     return "chat"
 
 
-# ---------------------------------------------------
-# API ROUTES
-# ---------------------------------------------------
 @app.get("/")
 async def root():
+    """Root health/status endpoint."""
     return {"status": "ok", "message": "AI Agent Backend is operational."}
 
 
-@app.post("/chat")
-async def chat_text(request: ChatRequest) -> AgentResponse:
-    logging.info(
-        f"[SESSION {request.session_id}] Incoming message: {request.user_input}"
-    )
+@app.get("/health")
+@app.get("/api/health")
+async def health():
+    """Dedicated health-check endpoint."""
+    return {"status": "healthy"}
 
-    intent = detect_intent(request.user_input)
-    logging.info(f"Detected intent: {intent}")
+
+@app.post("/chat", response_model=AgentResponse)
+@app.post("/api/chat", response_model=AgentResponse)
+@app.post("/api/v1/chat", response_model=AgentResponse)
+async def chat_text(payload: ChatRequest, request: Request) -> AgentResponse:
+    """Process a user chat message and route between design and LLM handlers."""
+    logger.info("[SESSION %s] Incoming message: %s", payload.session_id, payload.user_input)
+
+    intent = detect_intent(payload.user_input)
+    logger.info("Detected intent: %s", intent)
 
     response_message = ""
-    design_url = None
+    design_url: Optional[str] = None
 
-    # ----------------------------
-    # Design Intent
-    # ----------------------------
     if intent == "design":
         try:
-            response_message, design_url = await handle_design_tool(request.user_input)
-        except Exception as e:
-            logging.error(f"Design tool error: {e}")
+            forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip()
+            scheme = forwarded_proto or request.url.scheme
+            host = request.headers.get("x-forwarded-host") or request.headers.get("host")
+            base_url = f"{scheme}://{host}" if host else str(request.base_url).rstrip("/")
+            route_prefix = "/api" if request.url.path.startswith("/api/") else ""
+            response_message, design_url = await handle_design_tool(
+                payload.user_input,
+                base_url=base_url,
+                route_prefix=route_prefix,
+            )
+        except Exception as exc:
+            logger.error("Design tool error: %s", exc)
             response_message = (
                 "The design tool is currently unavailable. Please try again later."
             )
-
-    # ----------------------------
-    # Chat / LLM Intent
-    # ----------------------------
     else:
         try:
             response_message = await handle_llm_query(
-                request.user_input, request.session_id
+                payload.user_input,
+                payload.session_id,
             )
-        except Exception as e:
-            logging.error(f"LLM processing error: {e}")
+        except Exception as exc:
+            logger.error("LLM processing error: %s", exc)
             response_message = (
                 "I'm sorry, I'm having trouble processing your request at the moment."
             )
 
-    # Return the formatted response
     return AgentResponse(
         message=response_message,
-        design_result_url=design_url
+        design_result_url=design_url,
+        intent=intent,
+        session_id=payload.session_id,
     )
+
+
+@app.delete("/sessions/{session_id}")
+@app.delete("/api/sessions/{session_id}")
+async def reset_session(session_id: str):
+    """Clear conversation context for a given session."""
+    clear_session(session_id)
+    return {"status": "cleared", "session_id": session_id}
+
+
+@app.get("/designs/{design_id}.svg")
+@app.get("/api/designs/{design_id}.svg")
+async def get_design_svg(design_id: str, topic: Optional[str] = None) -> Response:
+    """Serve a generated SVG design preview."""
+    if not DESIGN_ID_PATTERN.match(design_id):
+        raise HTTPException(status_code=404, detail="Design not found")
+
+    clean_topic = topic.strip()[:80] if topic and topic.strip() else None
+    svg_content = render_design_svg(design_id, topic=clean_topic)
+    return Response(content=svg_content, media_type="image/svg+xml")

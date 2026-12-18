@@ -1,0 +1,140 @@
+"""Unit and API tests for the AI Agent backend."""
+
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+from fastapi.testclient import TestClient
+
+# Allow running pytest from either repo root or backend/
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+from app import app, detect_intent  # noqa: E402
+from services import ai_core  # noqa: E402
+
+
+client = TestClient(app)
+
+
+def test_root_and_health():
+    root_res = client.get("/")
+    assert root_res.status_code == 200
+    assert root_res.json()["status"] == "ok"
+
+    health_res = client.get("/health")
+    assert health_res.status_code == 200
+    assert health_res.json() == {"status": "healthy"}
+
+
+def test_detect_intent_word_boundaries():
+    assert detect_intent("Design a modern logo") == "design"
+    assert detect_intent("Please create a UI banner") == "design"
+    assert detect_intent("Make a YouTube thumbnail") == "design"
+
+    # Words containing "ui" or "ux" as substrings must stay in chat intent
+    assert detect_intent("How do I build a quick Python guide?") == "chat"
+    assert detect_intent("Recommend luxury travel destinations") == "chat"
+
+
+def test_extract_design_topic_case_insensitive():
+    assert ai_core.extract_design_topic("Design a minimalist coffee logo") == "minimalist coffee logo"
+    assert ai_core.extract_design_topic("CREATE AN event poster!") == "event poster"
+    assert ai_core.extract_design_topic("Create android app icon") == "android app icon"
+
+
+def test_chat_design_intent_and_svg_serving():
+    res = client.post(
+        "/chat",
+        json={"user_input": "Design a tech conference poster", "session_id": "test-s1"},
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["intent"] == "design"
+    assert data["design_result_url"] is not None
+    assert ".svg" in data["design_result_url"]
+
+    svg_path = "/" + data["design_result_url"].split("://", 1)[1].split("/", 1)[1]
+    svg_res = client.get(svg_path)
+    assert svg_res.status_code == 200
+    assert "image/svg+xml" in svg_res.headers["content-type"]
+    assert "<svg" in svg_res.text
+    assert "tech conference poster" in svg_res.text
+
+
+def test_api_prefix_routes_and_stateless_svg_topic():
+    health_res = client.get("/api/health")
+    assert health_res.status_code == 200
+    assert health_res.json() == {"status": "healthy"}
+
+    res = client.post(
+        "/api/chat",
+        json={"user_input": "Design a dark SaaS banner", "session_id": "test-api"},
+    )
+    assert res.status_code == 200
+    design_url = res.json()["design_result_url"]
+    assert "/api/designs/" in design_url
+
+    # Verify SVG renders the topic statelessly even if in-memory cache is cleared
+    ai_core._design_topics.clear()
+    svg_path = "/" + design_url.split("://", 1)[1].split("/", 1)[1]
+    svg_res = client.get(svg_path)
+    assert svg_res.status_code == 200
+    assert "dark SaaS banner" in svg_res.text
+
+
+def test_invalid_design_id_returns_404():
+    res = client.get("/designs/not-a-valid-id.svg")
+    assert res.status_code == 404
+
+
+def test_chat_rejects_whitespace_only_input():
+    res = client.post("/chat", json={"user_input": "   ", "session_id": "s1"})
+    assert res.status_code == 422
+
+
+def test_chat_fallback_when_api_key_missing(monkeypatch):
+    monkeypatch.setattr(ai_core, "_client", None)
+    monkeypatch.setattr(ai_core, "_client_initialized", True)
+
+    res = client.post(
+        "/api/v1/chat",
+        json={"user_input": "Hello there!", "session_id": "s-missing-key"},
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["intent"] == "chat"
+    assert "GEMINI_API_KEY" in data["message"]
+
+
+def test_chat_session_continuity_and_reset(monkeypatch):
+    recorded_calls = []
+
+    class FakeInteractions:
+        def create(self, **kwargs):
+            recorded_calls.append(kwargs)
+            idx = len(recorded_calls)
+            return SimpleNamespace(id=f"int-{idx}", output_text=f"Reply {idx}")
+
+    fake_client = SimpleNamespace(interactions=FakeInteractions())
+    monkeypatch.setattr(ai_core, "_client", fake_client)
+    monkeypatch.setattr(ai_core, "_client_initialized", True)
+    ai_core.clear_session("sess-42")
+
+    res1 = client.post("/chat", json={"user_input": "Hi, I am Sam", "session_id": "sess-42"})
+    assert res1.status_code == 200
+    assert res1.json()["message"] == "Reply 1"
+    assert "previous_interaction_id" not in recorded_calls[0]
+
+    res2 = client.post("/chat", json={"user_input": "What is my name?", "session_id": "sess-42"})
+    assert res2.status_code == 200
+    assert res2.json()["message"] == "Reply 2"
+    assert recorded_calls[1]["previous_interaction_id"] == "int-1"
+
+    del_res = client.delete("/sessions/sess-42")
+    assert del_res.status_code == 200
+
+    res3 = client.post("/chat", json={"user_input": "Start fresh", "session_id": "sess-42"})
+    assert res3.status_code == 200
+    assert "previous_interaction_id" not in recorded_calls[2]
