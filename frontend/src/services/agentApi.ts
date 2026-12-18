@@ -40,7 +40,7 @@ export function getSessionId(): string {
 
 export function getStoredApiKey(): string {
   try {
-    return sessionStorage.getItem(API_KEY_STORAGE_KEY) || '';
+    return localStorage.getItem(API_KEY_STORAGE_KEY) || sessionStorage.getItem(API_KEY_STORAGE_KEY) || '';
   } catch {
     return '';
   }
@@ -50,8 +50,10 @@ export function setStoredApiKey(apiKey: string): void {
   try {
     const trimmed = apiKey.trim();
     if (trimmed) {
-      sessionStorage.setItem(API_KEY_STORAGE_KEY, trimmed);
+      localStorage.setItem(API_KEY_STORAGE_KEY, trimmed);
+      sessionStorage.removeItem(API_KEY_STORAGE_KEY);
     } else {
+      localStorage.removeItem(API_KEY_STORAGE_KEY);
       sessionStorage.removeItem(API_KEY_STORAGE_KEY);
     }
   } catch {

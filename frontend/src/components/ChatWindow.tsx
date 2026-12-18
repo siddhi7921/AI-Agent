@@ -338,7 +338,7 @@ const ChatWindow: React.FC = () => {
               type="password"
               value={apiKeyDraft}
               onChange={(e) => setApiKeyDraft(e.target.value)}
-              placeholder="Paste your Gemini API key (kept only in this browser tab)..."
+              placeholder="Paste your Gemini API key (saved locally in this browser)..."
               aria-label="Gemini API key"
               className="flex-1 px-3.5 py-2 text-xs bg-slate-900 border border-white/15 rounded-xl text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-cyan-400/70"
             />
@@ -380,9 +380,9 @@ const ChatWindow: React.FC = () => {
         )}
 
         {/* Messages / 3D Showcase Area */}
-        <div className="chat-scroll flex-1 px-4 sm:px-6 py-5 overflow-y-auto space-y-5">
+        <div className="chat-scroll flex-1 flex flex-col px-4 sm:px-6 py-4 overflow-y-auto space-y-4">
           {messages.length === 0 && !isLoading && (
-            <div className="min-h-full flex flex-col items-center justify-center text-center py-4">
+            <div className="my-auto flex flex-col items-center text-center py-2">
               {/* Interactive 3D AI Agent Portrait Stage */}
               <AgentAvatar3D isThinking={isLoading} isDesignMode={mode === 'design'} />
 
