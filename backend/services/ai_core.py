@@ -18,10 +18,11 @@ load_dotenv()
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MODEL = os.getenv("GEMINI_MODEL", "gemini-4-hydrogen")
-FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite")
+DEFAULT_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-4-hydrogen")
 MAX_CACHED_ITEMS = 500
 PLACEHOLDER_KEYS = {"your_gemini_api_key_here", "your_api_key_here", ""}
+CLIENT_HTTP_OPTIONS = {"retry_options": {"attempts": 2}, "timeout": 12000}
 
 SYSTEM_INSTRUCTION = (
     "You are the AI Agent, a helpful, friendly, and concise assistant. "
@@ -60,7 +61,7 @@ def get_gemini_client() -> Optional[genai.Client]:
         if _client is not None and _cached_api_key == api_key:
             return _client
         try:
-            _client = genai.Client(api_key=api_key)
+            _client = genai.Client(api_key=api_key, http_options=CLIENT_HTTP_OPTIONS)
             _cached_api_key = api_key
         except Exception as exc:
             logger.error("Failed to initialize Gemini client: %s", exc)
@@ -208,7 +209,7 @@ def _resolve_active_client(api_key: Optional[str]) -> Tuple[Optional[genai.Clien
         return active_client, None
 
     try:
-        return genai.Client(api_key=override_key), None
+        return genai.Client(api_key=override_key, http_options=CLIENT_HTTP_OPTIONS), None
     except Exception as exc:
         logger.error("Failed to initialize Gemini client with session key: %s", exc)
         return None, "The provided Gemini API key is invalid. Please check it and try again."

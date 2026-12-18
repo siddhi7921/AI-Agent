@@ -143,7 +143,7 @@ def test_per_request_header_api_key(monkeypatch):
         def create(self, **kwargs):
             return SimpleNamespace(id="int-hdr-1", output_text="Header key works!")
 
-    def fake_client_ctor(api_key=None):
+    def fake_client_ctor(api_key=None, **_kwargs):
         captured_keys.append(api_key)
         return SimpleNamespace(interactions=FakeInteractions())
 
