@@ -1,18 +1,69 @@
+import { Suspense, lazy, useCallback, useState } from 'react';
 import ChatWindow from './components/ChatWindow';
+import type {
+  AgentExecState,
+  CameraPreset,
+  ShaderIntensity,
+} from './components/HolographicCanvas';
+
+const HolographicCanvas = lazy(() => import('./components/HolographicCanvas'));
+
+function HologramLoadingHUD() {
+  return (
+    <div
+      className="fixed inset-0 flex items-center justify-center bg-slate-950"
+      role="status"
+      aria-live="polite"
+    >
+      <div className="flex items-center gap-3 rounded-2xl border border-cyan-400/25 bg-slate-900/80 px-5 py-3 backdrop-blur-xl shadow-[0_0_40px_rgba(6,182,212,0.18)]">
+        <span className="h-2.5 w-2.5 rounded-full bg-cyan-400 animate-ping" />
+        <span className="text-xs font-semibold uppercase tracking-widest text-cyan-200">
+          Initializing 3D Holographic Core...
+        </span>
+      </div>
+    </div>
+  );
+}
 
 function App() {
-  return (
-    <main className="relative min-h-screen w-full overflow-hidden bg-slate-950 text-slate-100 p-3 sm:p-5 flex items-center justify-center">
-      {/* Ambient 3D Holographic Backdrop */}
-      <div className="pointer-events-none fixed inset-0 overflow-hidden" aria-hidden="true">
-        <div className="absolute -top-32 left-1/4 h-96 w-96 rounded-full bg-cyan-500/15 blur-3xl" />
-        <div className="absolute -bottom-32 right-1/4 h-96 w-96 rounded-full bg-indigo-600/20 blur-3xl" />
-        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 h-[30rem] w-[30rem] rounded-full bg-fuchsia-500/10 blur-3xl" />
-        <div className="holo-grid-floor absolute inset-x-0 bottom-0 h-[55vh] opacity-65" />
-      </div>
+  const [cameraPreset, setCameraPreset] = useState<CameraPreset>('front');
+  const [resetCounter, setResetCounter] = useState(0);
+  const [shaderIntensity, setShaderIntensity] = useState<ShaderIntensity>('normal');
+  const [agentState, setAgentState] = useState<AgentExecState>('ready');
+  const [isDesignMode, setIsDesignMode] = useState(false);
 
-      <div className="relative z-10 w-full">
-        <ChatWindow />
+  const handleResetView = useCallback(() => {
+    setCameraPreset('front');
+    setResetCounter((c) => c + 1);
+  }, []);
+
+  return (
+    <main className="relative min-h-screen w-full overflow-hidden bg-slate-950 text-slate-100 p-2.5 sm:p-4 flex items-center justify-center">
+      {/* Single Persistent WebGL Holographic Canvas wrapped in Suspense */}
+      <Suspense fallback={<HologramLoadingHUD />}>
+        <HolographicCanvas
+          cameraPreset={cameraPreset}
+          resetCounter={resetCounter}
+          shaderIntensity={shaderIntensity}
+          agentState={agentState}
+          isDesignMode={isDesignMode}
+        />
+      </Suspense>
+
+      {/* Non-blocking translucent glassmorphism HUD */}
+      <div className="relative z-10 w-full pointer-events-none">
+        <div className="pointer-events-auto">
+          <ChatWindow
+            cameraPreset={cameraPreset}
+            onCameraPresetChange={setCameraPreset}
+            onResetView={handleResetView}
+            shaderIntensity={shaderIntensity}
+            onShaderIntensityChange={setShaderIntensity}
+            agentState={agentState}
+            onAgentStateChange={setAgentState}
+            onDesignModeChange={setIsDesignMode}
+          />
+        </div>
       </div>
     </main>
   );

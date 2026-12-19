@@ -8,6 +8,11 @@ import {
 import { AgentMessage, AgentMode, ChatHistoryItem } from '../types/AgentTypes';
 import { AgentAvatar3D, HoloCube3D } from './AgentAvatar3D';
 import { DesignPreviewModal } from './DesignPreviewModal';
+import type {
+  AgentExecState,
+  CameraPreset,
+  ShaderIntensity,
+} from './HolographicCanvas';
 import { MessageContent } from './MessageContent';
 
 interface PromptCard {
@@ -81,12 +86,94 @@ function getSpeechRecognitionCtor(): SpeechRecognitionConstructor | null {
   return win.SpeechRecognition || win.webkitSpeechRecognition || null;
 }
 
-const ChatWindow: React.FC = () => {
+const QUICK_CHIPS: Array<{ label: string; prompt: string; mode: AgentMode }> = [
+  { label: 'Neon Logo', prompt: 'Design a futuristic 3D neon gaming logo', mode: 'design' },
+  { label: 'SaaS Banner', prompt: 'Create a sleek dark-mode SaaS launch banner', mode: 'design' },
+  { label: 'AI News', prompt: 'What are the latest AI and technology news headlines today?', mode: 'chat' },
+  { label: 'FastAPI Code', prompt: 'Write a clean FastAPI middleware example in Python', mode: 'chat' },
+];
+
+const EXEC_STATE_META: Record<
+  AgentExecState,
+  { label: string; dotClass: string; badgeClass: string }
+> = {
+  ready: {
+    label: 'Ready',
+    dotClass: 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.85)]',
+    badgeClass: 'border-emerald-400/25 bg-emerald-500/10 text-emerald-200',
+  },
+  thinking: {
+    label: 'Thinking',
+    dotClass: 'bg-cyan-400 animate-pulse shadow-[0_0_8px_rgba(34,211,238,0.85)]',
+    badgeClass: 'border-cyan-400/35 bg-cyan-500/15 text-cyan-200',
+  },
+  tool_call: {
+    label: 'Tool Call',
+    dotClass: 'bg-amber-400 animate-pulse shadow-[0_0_8px_rgba(251,191,36,0.85)]',
+    badgeClass: 'border-amber-400/35 bg-amber-500/15 text-amber-200',
+  },
+  rendering: {
+    label: 'Rendering Hologram',
+    dotClass: 'bg-fuchsia-400 animate-ping shadow-[0_0_8px_rgba(232,121,249,0.85)]',
+    badgeClass: 'border-fuchsia-400/35 bg-fuchsia-500/15 text-fuchsia-200',
+  },
+  error: {
+    label: 'Error — Retry',
+    dotClass: 'bg-rose-400 shadow-[0_0_8px_rgba(251,113,133,0.85)]',
+    badgeClass: 'border-rose-400/35 bg-rose-500/15 text-rose-200',
+  },
+};
+
+function playStudioChime(kind: 'send' | 'ready' | 'error') {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    const freq = kind === 'send' ? 520 : kind === 'ready' ? 740 : 240;
+    osc.frequency.setValueAtTime(freq, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(kind === 'error' ? 160 : freq * 1.18, ctx.currentTime + 0.11);
+    gain.gain.setValueAtTime(0.035, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.14);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.15);
+  } catch {
+    // Ignore audio context failures
+  }
+}
+
+interface ChatWindowProps {
+  cameraPreset: CameraPreset;
+  onCameraPresetChange: (preset: CameraPreset) => void;
+  onResetView: () => void;
+  shaderIntensity: ShaderIntensity;
+  onShaderIntensityChange: (intensity: ShaderIntensity) => void;
+  agentState: AgentExecState;
+  onAgentStateChange: (state: AgentExecState) => void;
+  onDesignModeChange: (isDesign: boolean) => void;
+}
+
+const ChatWindow: React.FC<ChatWindowProps> = ({
+  cameraPreset,
+  onCameraPresetChange,
+  onResetView,
+  shaderIntensity,
+  onShaderIntensityChange,
+  agentState,
+  onAgentStateChange,
+  onDesignModeChange,
+}) => {
   const [messages, setMessages] = useState<AgentMessage[]>([]);
   const [input, setInput] = useState('');
   const [mode, setMode] = useState<AgentMode>('auto');
   const [isLoading, setIsLoading] = useState(false);
   const [isListening, setIsListening] = useState(false);
+  const [audioEnabled, setAudioEnabled] = useState(false);
+  const [lastPrompt, setLastPrompt] = useState<{ text: string; mode: AgentMode } | null>(null);
   const [sessionId, setSessionId] = useState<string>(() => getSessionId());
   const [backendOnline, setBackendOnline] = useState<boolean | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -95,6 +182,10 @@ const ChatWindow: React.FC = () => {
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
+
+  useEffect(() => {
+    onDesignModeChange(mode === 'design');
+  }, [mode, onDesignModeChange]);
 
   const speechSupported = useMemo(() => getSpeechRecognitionCtor() !== null, []);
 
@@ -143,14 +234,27 @@ const ChatWindow: React.FC = () => {
 
       setMessages((prev) => [...prev, userMessage]);
       setInput('');
+      setLastPrompt({ text: trimmed, mode: activeMode });
       setIsLoading(true);
+      onAgentStateChange('thinking');
+      if (audioEnabled) playStudioChime('send');
+
+      const toolTimer = window.setTimeout(() => {
+        onAgentStateChange(activeMode === 'design' ? 'rendering' : 'tool_call');
+      }, 450);
 
       try {
         const response = await callAgentApi(trimmed, sessionId, {
           mode: activeMode,
           history,
         });
+        window.clearTimeout(toolTimer);
         setBackendOnline(true);
+
+        if (response.designResultUrl) {
+          onAgentStateChange('rendering');
+          await new Promise((r) => window.setTimeout(r, 250));
+        }
 
         const agentMessage: AgentMessage = {
           id: createMessageId('a'),
@@ -162,7 +266,10 @@ const ChatWindow: React.FC = () => {
         };
 
         setMessages((prev) => [...prev, agentMessage]);
+        onAgentStateChange('ready');
+        if (audioEnabled) playStudioChime('ready');
       } catch (error) {
+        window.clearTimeout(toolTimer);
         const message =
           error instanceof Error
             ? error.message
@@ -175,11 +282,13 @@ const ChatWindow: React.FC = () => {
           timestamp: formatTime(),
         };
         setMessages((prev) => [...prev, errorMessage]);
+        onAgentStateChange('error');
+        if (audioEnabled) playStudioChime('error');
       } finally {
         setIsLoading(false);
       }
     },
-    [isLoading, messages, mode, sessionId]
+    [audioEnabled, isLoading, messages, mode, onAgentStateChange, sessionId]
   );
 
   const handleSendMessage = useCallback(() => {
@@ -242,50 +351,116 @@ const ChatWindow: React.FC = () => {
 
   return (
     <>
-      <section className="flex flex-col h-[calc(100vh-1.5rem)] sm:h-[calc(100vh-2.5rem)] max-h-[860px] w-full max-w-4xl mx-auto rounded-3xl border border-white/15 bg-slate-900/75 backdrop-blur-2xl shadow-[0_30px_100px_rgba(6,182,212,0.16)] overflow-hidden">
+      <section className="flex flex-col h-[calc(100vh-1.25rem)] sm:h-[calc(100vh-2rem)] max-h-[880px] w-full max-w-4xl mx-auto rounded-3xl border border-white/15 bg-slate-900/55 backdrop-blur-xl shadow-[0_30px_100px_rgba(6,182,212,0.16)] overflow-hidden">
         {/* Top Holo Studio Header */}
-        <header className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b border-white/10 bg-slate-950/60">
-          <div className="flex items-center gap-3.5">
+        <header className="flex flex-wrap items-center justify-between gap-2.5 px-4 sm:px-5 py-3 border-b border-white/10 bg-slate-950/55">
+          <div className="flex items-center gap-3">
             <AgentAvatar3D compact isThinking={isLoading} />
             <div>
               <div className="flex items-center gap-2">
-                <h1 className="text-base font-bold tracking-tight bg-gradient-to-r from-white via-cyan-200 to-indigo-200 bg-clip-text text-transparent">
+                <h1 className="text-sm sm:text-base font-bold tracking-tight bg-gradient-to-r from-white via-cyan-200 to-indigo-200 bg-clip-text text-transparent">
                   AI-Agent Holo Studio
                 </h1>
                 <HoloCube3D fast={isLoading} sizeClass="w-4 h-4 hidden sm:block" />
               </div>
-              <div className="flex items-center gap-2 text-xs text-slate-400">
+              <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-300 mt-0.5">
                 <span
-                  className={`inline-block h-2 w-2 rounded-full ${
-                    backendOnline === false
-                      ? 'bg-rose-400 shadow-[0_0_8px_rgba(251,113,133,0.8)]'
-                      : backendOnline === true
-                        ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]'
-                        : 'bg-cyan-300 shadow-[0_0_8px_rgba(103,232,249,0.8)]'
-                  }`}
-                />
-                <span>
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-medium ${EXEC_STATE_META[agentState].badgeClass}`}
+                >
+                  <span className={`inline-block h-1.5 w-1.5 rounded-full ${EXEC_STATE_META[agentState].dotClass}`} />
+                  {EXEC_STATE_META[agentState].label}
+                </span>
+                <span className="text-slate-400 hidden sm:inline">
                   {backendOnline === false
                     ? 'Backend offline'
                     : backendOnline === true
-                      ? isLoading
-                        ? 'Thinking in 3D core...'
-                        : 'Neural core online'
+                      ? 'API online'
                       : 'Connecting...'}
                 </span>
               </div>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => void handleResetChat()}
-            disabled={isLoading || messages.length === 0}
-            className="px-3.5 py-1.5 text-xs font-medium rounded-xl border border-white/15 bg-white/5 text-slate-200 hover:bg-white/10 disabled:opacity-35 disabled:cursor-not-allowed transition-all"
-          >
-            New Session
-          </button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {/* Shader Intensity Toggle */}
+            <button
+              type="button"
+              onClick={() => {
+                const next: ShaderIntensity =
+                  shaderIntensity === 'low'
+                    ? 'normal'
+                    : shaderIntensity === 'normal'
+                      ? 'high'
+                      : 'low';
+                onShaderIntensityChange(next);
+              }}
+              title="Cycle hologram shader intensity"
+              className="px-2.5 py-1 text-[11px] font-medium rounded-xl border border-white/15 bg-white/5 text-slate-200 hover:bg-white/10 transition-all capitalize"
+            >
+              FX: {shaderIntensity}
+            </button>
+
+            {/* Audio Toggle */}
+            <button
+              type="button"
+              onClick={() => setAudioEnabled((prev) => !prev)}
+              title="Toggle subtle HUD audio chimes"
+              className={`px-2.5 py-1 text-[11px] font-medium rounded-xl border transition-all ${
+                audioEnabled
+                  ? 'border-cyan-400/40 bg-cyan-500/20 text-cyan-200'
+                  : 'border-white/15 bg-white/5 text-slate-300 hover:bg-white/10'
+              }`}
+            >
+              {audioEnabled ? 'Audio On' : 'Audio Off'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleResetChat()}
+              disabled={isLoading || messages.length === 0}
+              className="px-3 py-1 text-[11px] font-medium rounded-xl border border-white/15 bg-white/5 text-slate-200 hover:bg-white/10 disabled:opacity-35 disabled:cursor-not-allowed transition-all"
+            >
+              New Session
+            </button>
+          </div>
         </header>
+
+        {/* Camera Preset Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-5 py-2 border-b border-white/5 bg-slate-950/35 text-[11px]">
+          <div className="flex items-center gap-1" role="group" aria-label="Camera presets">
+            <span className="text-slate-400 mr-1 hidden sm:inline">Camera:</span>
+            {([
+              { id: 'front', label: 'Front' },
+              { id: 'isometric', label: 'Isometric' },
+              { id: 'orbit', label: 'Free Orbit' },
+            ] as Array<{ id: CameraPreset; label: string }>).map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => onCameraPresetChange(preset.id)}
+                className={`px-2.5 py-1 rounded-lg font-medium transition-all ${
+                  cameraPreset === preset.id
+                    ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/40'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-white/5 border border-transparent'
+                }`}
+              >
+                {preset.label}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={onResetView}
+              className="px-2.5 py-1 rounded-lg font-medium text-slate-300 hover:text-white hover:bg-white/10 border border-white/10 transition-all"
+            >
+              Reset View
+            </button>
+          </div>
+          {cameraPreset === 'orbit' && (
+            <span className="text-cyan-300/80 hidden md:inline">
+              Auto-orbiting • Drag backdrop to inspect
+            </span>
+          )}
+        </div>
 
         {/* Messages / 3D Showcase Area */}
         <div className="chat-scroll flex-1 flex flex-col px-4 sm:px-6 py-4 overflow-y-auto space-y-4">
@@ -433,15 +608,25 @@ const ChatWindow: React.FC = () => {
                   )}
 
                   <div
-                    className={`mt-1.5 text-[10px] ${
+                    className={`mt-1.5 flex items-center justify-between gap-3 text-[10px] ${
                       isUser
-                        ? 'text-cyan-100/80 text-right'
+                        ? 'text-cyan-100/80 justify-end'
                         : isSystem
-                          ? 'text-rose-300/80'
+                          ? 'text-rose-300/90'
                           : 'text-slate-400'
                     }`}
                   >
-                    {msg.timestamp}
+                    <span>{msg.timestamp}</span>
+                    {isSystem && lastPrompt && (
+                      <button
+                        type="button"
+                        onClick={() => void sendPrompt(lastPrompt.text, lastPrompt.mode)}
+                        disabled={isLoading}
+                        className="rounded-md border border-rose-300/40 bg-rose-500/20 px-2 py-0.5 font-semibold text-rose-100 hover:bg-rose-500/35 disabled:opacity-40 transition-colors"
+                      >
+                        Retry
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -457,7 +642,9 @@ const ChatWindow: React.FC = () => {
               />
               <div className="flex items-center gap-3 bg-slate-800/80 border border-cyan-400/25 text-cyan-200 px-4 py-3 rounded-2xl rounded-bl-sm">
                 <HoloCube3D fast sizeClass="w-4 h-4" />
-                <span className="text-sm animate-pulse">Processing in 3D neural core...</span>
+                <span className="text-sm animate-pulse">
+                  {EXEC_STATE_META[agentState].label}...
+                </span>
               </div>
             </div>
           )}
@@ -471,8 +658,25 @@ const ChatWindow: React.FC = () => {
             e.preventDefault();
             handleSendMessage();
           }}
-          className="px-4 sm:px-5 py-3.5 border-t border-white/10 bg-slate-950/75"
+          className="px-4 sm:px-5 py-3 border-t border-white/10 bg-slate-950/65"
         >
+          {/* Quick-Action Prompt Chips */}
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-2 mb-1">
+            {QUICK_CHIPS.map((chip) => (
+              <button
+                key={chip.label}
+                type="button"
+                disabled={isLoading}
+                onClick={() => {
+                  setMode(chip.mode);
+                  void sendPrompt(chip.prompt, chip.mode);
+                }}
+                className="shrink-0 px-2.5 py-1 text-[11px] font-medium rounded-full border border-white/10 bg-white/5 text-slate-300 hover:border-cyan-400/45 hover:text-cyan-200 hover:bg-cyan-500/10 disabled:opacity-40 transition-all"
+              >
+                {chip.label}
+              </button>
+            ))}
+          </div>
           {/* Mode Switcher Bar */}
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
             <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-white/5 border border-white/10">
