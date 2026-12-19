@@ -409,10 +409,22 @@ def _candidate_models() -> Tuple[str, ...]:
 
 
 def _format_gemini_error(exc: Optional[Exception]) -> str:
-    err_text = str(exc).lower() if exc else ""
+    raw = str(exc) if exc else ""
+    err_text = raw.lower()
     if "api_key_invalid" in err_text or "api key not valid" in err_text or "401" in err_text:
-        return "The Gemini API key was rejected by Google Gemini. Please verify your key and try again."
-    return "I'm having trouble connecting to the AI service right now. Please try again later."
+        return "The Gemini API key was rejected by Google Gemini. Please verify GEMINI_API_KEY in Vercel and redeploy."
+    if "429" in err_text or "quota" in err_text or "resource_exhausted" in err_text:
+        return "Google Gemini API quota or rate limit was reached (HTTP 429). Please try again shortly or check your API quota."
+    if "403" in err_text or "permission_denied" in err_text:
+        return "Permission denied by Google Gemini API (HTTP 403). Check that your GEMINI_API_KEY has access to the configured model."
+    if "404" in err_text or "not found" in err_text:
+        return f"Configured Gemini model was not found (HTTP 404). Current model: {DEFAULT_MODEL} / fallback: {FALLBACK_MODEL}."
+    if "timeout" in err_text or "timed out" in err_text:
+        return "Google Gemini API timed out before responding. Please try again."
+    short = raw[:180].strip()
+    return f"Unable to connect to Google Gemini right now. Details: {short}" if short else (
+        "I'm having trouble connecting to the AI service right now. Please try again later."
+    )
 
 
 async def handle_llm_query(
