@@ -25,7 +25,7 @@ DEFAULT_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-4-hydrogen")
 MAX_CACHED_ITEMS = 500
 PLACEHOLDER_KEYS = {"your_gemini_api_key_here", "your_api_key_here", ""}
-CLIENT_HTTP_OPTIONS = {"retry_options": {"attempts": 2}, "timeout": 12000}
+CLIENT_HTTP_OPTIONS = {"retry_options": {"attempts": 1}, "timeout": 8000}
 
 _DESIGN_TOPIC_PATTERN = re.compile(
     r"\b(?:design|create|make|generate|draw|sketch|mockup)\s+(?:me\s+)?(?:(?:an|a|the|some)\s+)?(.+)",
@@ -37,7 +37,8 @@ _LIVE_QUERY_PATTERN = re.compile(
     r"today|tomorrow|yesterday|now|currently|current|latest|recent|recently|newest|new|"
     r"news|headline|headlines|update|updates|price|prices|cost|stock|crypto|bitcoin|weather|"
     r"forecast|score|scores|match|winner|won|election|president|ceo|version|release|released|"
-    r"2025|2026|2027|who is|what is|when is|when did|where is|how much|how many"
+    r"2025|2026|2027|who is|what is|when is|when did|where is|how much|how many|"
+    r"tell me about|information about|info about|search|find|lookup|biography|profile|about"
     r")\b",
     re.IGNORECASE,
 )
@@ -199,7 +200,7 @@ async def fetch_live_web_context(query: str) -> str:
 
     clean_query = " ".join(query.strip().split())[:200]
     try:
-        async with httpx.AsyncClient(timeout=3.0, follow_redirects=True) as http_client:
+        async with httpx.AsyncClient(timeout=2.5, follow_redirects=True) as http_client:
             news_items, wiki_items = await asyncio.gather(
                 _fetch_google_news(http_client, clean_query),
                 _fetch_wikipedia_summaries(http_client, clean_query),
@@ -361,17 +362,28 @@ def _create_interaction_sync(
     prompt_input: str,
     previous_interaction_id: Optional[str],
     model_name: str = DEFAULT_MODEL,
+    use_google_search: bool = True,
 ) -> Tuple[Optional[str], Optional[str]]:
     kwargs: Dict[str, Any] = {
         "model": model_name,
         "input": prompt_input,
         "system_instruction": build_system_instruction(),
-        "timeout": 15.0,
+        "timeout": 9.0,
     }
+    if use_google_search:
+        kwargs["tools"] = [{"type": "google_search"}]
     if previous_interaction_id:
         kwargs["previous_interaction_id"] = previous_interaction_id
 
-    interaction = active_client.interactions.create(**kwargs)
+    try:
+        interaction = active_client.interactions.create(**kwargs)
+    except Exception as exc:
+        if use_google_search and not _is_transient_overload(exc):
+            logger.info("Retrying %s without google_search tool: %s", model_name, exc)
+            kwargs.pop("tools", None)
+            interaction = active_client.interactions.create(**kwargs)
+        else:
+            raise
     return getattr(interaction, "output_text", None), getattr(interaction, "id", None)
 
 

@@ -89,7 +89,7 @@ export async function callAgentApi(
 ): Promise<AgentResponse> {
   const { chatUrl } = resolveEndpoints();
   const controller = new AbortController();
-  const timeoutMs = options?.timeoutMs ?? 30000;
+  const timeoutMs = options?.timeoutMs ?? 45000;
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
 
   const payload: ChatRequestPayload = {
