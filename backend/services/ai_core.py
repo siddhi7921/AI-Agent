@@ -378,7 +378,7 @@ def _create_interaction_sync(
     try:
         interaction = active_client.interactions.create(**kwargs)
     except Exception as exc:
-        if use_google_search and not _is_transient_overload(exc):
+        if use_google_search:
             logger.info("Retrying %s without google_search tool: %s", model_name, exc)
             kwargs.pop("tools", None)
             interaction = active_client.interactions.create(**kwargs)
@@ -414,7 +414,7 @@ def _format_gemini_error(exc: Optional[Exception]) -> str:
     if "api_key_invalid" in err_text or "api key not valid" in err_text or "401" in err_text:
         return "The Gemini API key was rejected by Google Gemini. Please verify GEMINI_API_KEY in Vercel and redeploy."
     if "429" in err_text or "quota" in err_text or "resource_exhausted" in err_text:
-        return "Google Gemini API quota or rate limit was reached (HTTP 429). Please try again shortly or check your API quota."
+        return f"Google Gemini API quota or rate limit was reached (HTTP 429) for {DEFAULT_MODEL} / {FALLBACK_MODEL}. Please try again shortly or check your API quota."
     if "403" in err_text or "permission_denied" in err_text:
         return "Permission denied by Google Gemini API (HTTP 403). Check that your GEMINI_API_KEY has access to the configured model."
     if "404" in err_text or "not found" in err_text:
